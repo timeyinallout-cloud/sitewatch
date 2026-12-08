@@ -82,3 +82,50 @@ def test_crawl_checks_stylesheet_asset(server):
 def test_crawl_stays_under_max_pages(server):
     result = crawl(Site(name="Test", base_url=server), max_pages=1, max_depth=3)
     assert len(result.pages) == 1
+
+
+# --- a site that cannot be reached at all -------------------------------
+#
+# The regression these guard: until 2026-12-08 a page whose fetch *raised*
+# was recorded in result.pages but never in result.issues, so an unreachable
+# site produced zero findings and was reported green. privacyscan.co.uk sat
+# at "broken: 0" for seven consecutive weekly runs while its TLS handshake
+# was failing outright. A crawl that never starts has no links to find
+# broken, so "no findings" has to mean "looked and found nothing", never
+# "never looked".
+
+
+@pytest.fixture
+def dead_server():
+    """A port with nothing listening: connections are refused immediately."""
+    httpd = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = httpd.server_port
+    httpd.server_close()
+    return f"http://127.0.0.1:{port}"
+
+
+def test_unreachable_site_is_reported_broken_not_clean(dead_server):
+    result = crawl(Site(name="Dead", base_url=dead_server), max_pages=10, max_depth=3)
+    assert result.broken_links, (
+        "an unreachable site must produce a finding — scoring it clean is how "
+        "a real outage went unnoticed for seven weekly runs"
+    )
+
+
+def test_unreachable_page_is_recorded_with_a_string_status(dead_server):
+    result = crawl(Site(name="Dead", base_url=dead_server), max_pages=10, max_depth=3)
+    assert result.pages, "the attempted page should still be recorded"
+    assert result.unreachable_pages == result.pages
+    assert all(isinstance(p.status, str) for p in result.unreachable_pages)
+
+
+def test_unreachable_issue_points_at_the_page_itself(dead_server):
+    result = crawl(Site(name="Dead", base_url=dead_server), max_pages=10, max_depth=3)
+    issue = result.broken_links[0]
+    assert issue.page_url == issue.target_url
+    assert str(issue.status).startswith("error:")
+
+
+def test_a_reachable_site_has_no_unreachable_pages(server):
+    result = crawl(Site(name="Test", base_url=server), max_pages=10, max_depth=3)
+    assert result.unreachable_pages == []

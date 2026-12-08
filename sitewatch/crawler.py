@@ -52,6 +52,16 @@ class CrawlResult:
                 and p.elapsed_seconds > SLOW_PAGE_SECONDS]
 
     @property
+    def unreachable_pages(self) -> list[PageResult]:
+        """Pages whose fetch raised rather than returning a status code.
+
+        A string status means the request never completed -- DNS, TLS,
+        connection refused, timeout. Distinct from a page that answered 500:
+        that one we saw.
+        """
+        return [p for p in self.pages if isinstance(p.status, str)]
+
+    @property
     def broken_links(self) -> list[LinkIssue]:
         return [i for i in self.issues if i.kind == "link"]
 
@@ -95,8 +105,21 @@ def crawl(site: Site, max_pages: int = 60, max_depth: int = 4,
             status = resp.status_code
         except requests.RequestException as exc:
             elapsed = time.monotonic() - start
-            result.pages.append(PageResult(url=url, status=f"error: {exc.__class__.__name__}",
+            status = f"error: {exc.__class__.__name__}"
+            result.pages.append(PageResult(url=url, status=status,
                                             elapsed_seconds=elapsed, is_html=False))
+            # A page that could not be fetched at all is the most broken a page
+            # can be, but until 2026-12-08 this branch recorded no issue --
+            # only pages that *answered* with >=400 did. So a site that was
+            # unreachable produced zero findings and scored green: a crawl that
+            # never starts has no links to find broken. privacyscan.co.uk
+            # reported "broken: 0" for seven consecutive weekly runs while its
+            # TLS handshake was failing outright.
+            #
+            # _check_asset and _check_external already got this right -- they
+            # treat a string status as an issue. Only the page fetch did not.
+            result.issues.append(LinkIssue(page_url=url, target_url=url,
+                                            status=status, kind="link"))
             continue
 
         content_type = resp.headers.get("content-type", "")
