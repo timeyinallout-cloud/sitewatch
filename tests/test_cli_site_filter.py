@@ -12,8 +12,8 @@ from sitewatch import cli
 
 @pytest.fixture(autouse=True)
 def _stubbed(monkeypatch, tmp_path):
-    sites = [SimpleNamespace(name="MatchScout", slug="matchscout"),
-             SimpleNamespace(name="PrivacyScan", slug="privacyscan")]
+    sites = [SimpleNamespace(name="MatchScout", slug="matchscout", paused=""),
+             SimpleNamespace(name="PrivacyScan", slug="privacyscan", paused="")]
     monkeypatch.setattr(cli, "load_sites", lambda path: sites)
 
     captured = {}

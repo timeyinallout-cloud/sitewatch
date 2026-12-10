@@ -23,6 +23,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print(f"No configured site matches --site {args.site!r}", file=sys.stderr)
             return 1
 
+    for s in sites:
+        if s.paused:
+            print(f"PAUSED {s.name} ({s.base_url}): not crawled. {s.paused}")
+    sites = [s for s in sites if not s.paused]
+    if not sites:
+        print("Every selected site is paused; nothing crawled.")
+        return 0
+
     reports_root = Path(args.reports_dir)
     baseline_dir = Path(args.baseline_dir)
     run_dir, site_reports = run_all(
@@ -124,7 +132,20 @@ def build_parser() -> argparse.ArgumentParser:
                                 "what you're accepting is actually what CI produced.")
     accept_p.set_defaults(func=_cmd_accept)
 
+    list_p = sub.add_parser("check-list", parents=[common],
+                             help="Compare sites.toml with Foreman's public status page.")
+    list_p.add_argument("--status-url", default="https://tronk-foreman.fly.dev/status")
+    list_p.set_defaults(func=_cmd_check_list)
+
     return parser
+
+
+def _cmd_check_list(args: argparse.Namespace) -> int:
+    from sitewatch.listcheck import compare
+    code, lines = compare(load_sites(Path(args.config)), args.status_url)
+    for line in lines:
+        print(line)
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:

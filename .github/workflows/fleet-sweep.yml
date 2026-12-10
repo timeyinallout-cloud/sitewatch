@@ -35,9 +35,19 @@ jobs:
         # a red run in Actions (and email, if repo notifications are on).
         # `site` is only set on a workflow_dispatch triggered from the chat
         # bot's "sweep <site>" command; the scheduled run always covers everything.
+        # The input reaches the shell as an env var, never pasted into the
+        # script: it can come from the chat bot, i.e. from typed text.
+        env:
+          SITE: ${{ github.event.inputs.site }}
         run: |
-          sitewatch run --max-pages 60 --max-depth 4 --fail-on-issues \
-            ${{ github.event.inputs.site && format('--site {0}', github.event.inputs.site) || '' }}
+          sitewatch run --max-pages 60 --max-depth 4 --fail-on-issues ${SITE:+--site "$SITE"}
+
+      - name: Compare the site list with Foreman's
+        # Two monitors, two lists: this flags drift (exit 1) or an unreadable
+        # Foreman page (exit 3) as a warning, without failing the sweep.
+        if: always()
+        run: |
+          sitewatch check-list || echo "::warning::sitewatch and Foreman watch different sites (see this step's log)"
 
       - name: Post summary
         if: always()

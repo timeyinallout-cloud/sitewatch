@@ -29,6 +29,10 @@ class Site:
     # third-party outage as a fresh CI failure every time it recurs) --
     # only the pass/fail exit code ignores them.
     link_ignore_hosts: tuple[str, ...] = ()
+    # Why the site is deliberately offline, if it is (e.g. legal hold). A
+    # paused site is listed in every run as PAUSED and not crawled: crawling
+    # a maintenance page only produced a misleading "1 page, 0 broken".
+    paused: str = ""
 
     @property
     def slug(self) -> str:
@@ -56,11 +60,15 @@ class Site:
 
 def load_sites(path: Path) -> list[Site]:
     data = tomllib.loads(Path(path).read_text())
-    return [
-        Site(
+    sites = []
+    for s in data.get("site", []):
+        paused = s.get("paused", "")
+        if not isinstance(paused, str) or (("paused" in s) and not paused.strip()):
+            raise ValueError(f"site {s.get('name')!r}: paused must be the reason, as text")
+        sites.append(Site(
             name=s["name"], base_url=s["base_url"].rstrip("/"),
             visual_exclude=tuple(s.get("visual_exclude", ())),
             link_ignore_hosts=tuple(s.get("link_ignore_hosts", ())),
-        )
-        for s in data.get("site", [])
-    ]
+            paused=paused.strip(),
+        ))
+    return sites
