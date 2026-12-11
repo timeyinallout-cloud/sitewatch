@@ -20,6 +20,8 @@ from sitewatch.config import Site
 
 DEFAULT_STATUS_URL = "https://tronk-foreman.fly.dev/status"
 _SITE_NAME = re.compile(r'class="site-name"[^>]*>\s*([^<]+?)\s*<', re.S)
+# Foreman marks a site it has paused (shown as "Paused", not checked).
+_PAUSED_NAME = re.compile(r'class="site-name"[^>]*\bdata-paused="1"[^>]*>\s*([^<]+?)\s*<', re.S)
 
 
 def _origin(url: str) -> str:
@@ -37,10 +39,16 @@ def foreman_sites(page: str) -> set[str]:
             if html.unescape(m).strip().startswith("http")}
 
 
+def foreman_paused(page: str) -> set[str]:
+    return {_origin(html.unescape(m)) for m in _PAUSED_NAME.findall(page)}
+
+
 def compare(sites: list[Site], status_url: str = DEFAULT_STATUS_URL,
             fetch: Callable[[str], str] = fetch_text) -> tuple[int, list[str]]:
     try:
-        theirs = foreman_sites(fetch(status_url))
+        page = fetch(status_url)
+        theirs = foreman_sites(page)
+        their_paused = foreman_paused(page)
     except Exception as exc:  # noqa: BLE001
         return 3, [f"COULD NOT CHECK: {status_url}: {exc}"]
     if not theirs:
@@ -51,9 +59,14 @@ def compare(sites: list[Site], status_url: str = DEFAULT_STATUS_URL,
         lines.append(f"Only in Foreman: {url} (sitewatch never crawls it; add it to sites.toml)")
     for url in sorted(set(ours) - theirs):
         lines.append(f"Only in sitewatch: {url} (no hourly uptime check; add it at Foreman's /settings/sites)")
-    paused_watched = [s for u, s in ours.items() if s.paused and u in theirs]
-    for s in paused_watched:
-        lines.append(f"Paused but on Foreman's public status page as a live service: {s.base_url} "
-                     f"({s.paused})")
+    # A site paused here and in Foreman agrees. Paused in only one of the two
+    # is worth a line either way, but is not list drift.
+    for u, s in ours.items():
+        if s.paused and u in theirs and u not in their_paused:
+            lines.append(f"Paused but on Foreman's public status page as a live service: "
+                         f"{s.base_url} ({s.paused}) -- pause it at Foreman's /settings/sites")
+        elif not s.paused and u in their_paused:
+            lines.append(f"Paused in Foreman but still crawled by sitewatch: {s.base_url} "
+                         f"(add paused = \"<reason>\" in sites.toml, or resume it in Foreman)")
     drift = len(theirs ^ set(ours))
     return (1 if drift else 0), lines or [f"Same {len(theirs)} site(s) in both lists."]

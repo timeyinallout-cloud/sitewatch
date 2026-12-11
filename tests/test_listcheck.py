@@ -5,7 +5,7 @@ import pytest
 
 from sitewatch import cli
 from sitewatch.config import Site, load_sites
-from sitewatch.listcheck import compare, foreman_sites
+from sitewatch.listcheck import compare, foreman_paused, foreman_sites
 
 PAGE = """<div class="site"><div class="site-head"><span class="site-name">https://a.example</span>
 <span class="badge badge--up">Operational</span></div></div>
@@ -36,6 +36,28 @@ def test_paused_site_still_on_the_public_page_is_mentioned():
                           fetch=lambda u: PAGE)
     assert code == 0 and any("Paused but on Foreman's public status page" in l and "legal hold" in l
                              for l in lines)
+
+
+PAUSED_PAGE = PAGE.replace('<span class="site-name">https://b.example/</span>',
+                           '<span class="site-name" data-paused="1">https://b.example/</span>')
+
+
+def test_reads_foremans_paused_marker():
+    assert foreman_paused(PAUSED_PAGE) == {"https://b.example"}
+    assert foreman_sites(PAUSED_PAGE) == {"https://a.example", "https://b.example"}
+    assert foreman_paused(PAGE) == set()
+
+
+def test_paused_in_both_is_quiet():
+    code, lines = compare([Site("A", "https://a.example"), Site("B", "https://b.example", paused="legal hold")],
+                          fetch=lambda u: PAUSED_PAGE)
+    assert (code, lines) == (0, ["Same 2 site(s) in both lists."])
+
+
+def test_paused_only_in_foreman_is_mentioned():
+    code, lines = compare([Site("A", "https://a.example"), Site("B", "https://b.example")],
+                          fetch=lambda u: PAUSED_PAGE)
+    assert code == 0 and any(l.startswith("Paused in Foreman but still crawled") for l in lines)
 
 
 @pytest.mark.parametrize("fetch", [lambda u: (_ for _ in ()).throw(OSError("503")), lambda u: "<html></html>"])
