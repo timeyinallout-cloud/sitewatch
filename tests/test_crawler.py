@@ -129,3 +129,51 @@ def test_unreachable_issue_points_at_the_page_itself(dead_server):
 def test_a_reachable_site_has_no_unreachable_pages(server):
     result = crawl(Site(name="Test", base_url=server), max_pages=10, max_depth=3)
     assert result.unreachable_pages == []
+
+
+# --- malformed links and page encodings (httpx switch, 11 Dec 2026) ---
+
+ODD_PAGES = {
+    "/": (b'<html><head><meta charset="windows-1252"><title>\x80 prices</title></head><body>'
+          b'<a href="http://[::1">broken ipv6</a>'
+          b'<img src="https://xn--/x.png">'
+          b'<a href="/ok">fine</a></body></html>'),
+    "/ok": b"<html><head><title>OK</title></head><body>fine</body></html>",
+}
+
+
+class _OddHandler(_Handler):
+    def do_GET(self):
+        if self.path in ODD_PAGES:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")  # no charset: it is in the page
+            self.end_headers()
+            self.wfile.write(ODD_PAGES[self.path])
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+
+@pytest.fixture
+def odd_server():
+    httpd = HTTPServer(("127.0.0.1", 0), _OddHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{httpd.server_port}"
+    httpd.shutdown()
+
+
+def test_malformed_links_are_reported_not_fatal(odd_server):
+    # "http://[::1" used to raise out of urlparse and end the whole crawl.
+    result = crawl(Site(name="Odd", base_url=odd_server), max_pages=10, max_depth=3)
+    assert {p.url.rsplit("/", 1)[-1] for p in result.pages} == {"", "ok"}
+    by_target = {i.target_url: i for i in result.issues}
+    assert by_target["http://[::1"].status == "error: malformed URL"
+    assert by_target["https://xn--/x.png"].kind == "asset"
+    assert str(by_target["https://xn--/x.png"].status).startswith("error:")
+
+
+def test_title_uses_the_pages_own_charset(odd_server):
+    result = crawl(Site(name="Odd", base_url=odd_server), max_pages=10, max_depth=3)
+    home = next(p for p in result.pages if p.url.endswith(":" + odd_server.rsplit(":", 1)[1] + "/"))
+    assert home.title == "€ prices"

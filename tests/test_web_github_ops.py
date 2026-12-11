@@ -1,4 +1,4 @@
-"""Tests for the GitHub Actions REST client, with `requests` mocked out --
+"""Tests for the GitHub Actions REST client, with `httpx` mocked out --
 none of these hit the network."""
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
 from sitewatch.web import github_ops
@@ -41,23 +42,22 @@ class TestConfig:
 
 class TestDispatch:
     def test_success_returns_a_timestamp(self, monkeypatch):
-        monkeypatch.setattr(github_ops.requests, "post", lambda *a, **kw: _resp(204))
+        monkeypatch.setattr(github_ops.httpx, "post", lambda *a, **kw: _resp(204))
         before = datetime.now(timezone.utc)
         result = github_ops.dispatch("fleet-sweep.yml", {"site": "matchscout"})
         assert before <= result <= datetime.now(timezone.utc)
 
     def test_non_204_raises(self, monkeypatch):
-        monkeypatch.setattr(github_ops.requests, "post",
+        monkeypatch.setattr(github_ops.httpx, "post",
                              lambda *a, **kw: _resp(404, text="Not Found"))
         with pytest.raises(github_ops.GitHubOpsError, match="dispatch failed"):
             github_ops.dispatch("fleet-sweep.yml")
 
     def test_request_exception_raises_ops_error(self, monkeypatch):
-        import requests as requests_module
 
         def boom(*a, **kw):
-            raise requests_module.ConnectionError("no route to host")
-        monkeypatch.setattr(github_ops.requests, "post", boom)
+            raise httpx.ConnectError("no route to host")
+        monkeypatch.setattr(github_ops.httpx, "post", boom)
         with pytest.raises(github_ops.GitHubOpsError, match="dispatch request failed"):
             github_ops.dispatch("fleet-sweep.yml")
 
@@ -66,14 +66,14 @@ class TestFindRunAfter:
     def test_finds_a_matching_run(self, monkeypatch):
         after = datetime.now(timezone.utc)
         later = (after + timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
-        monkeypatch.setattr(github_ops.requests, "get", lambda *a, **kw: _resp(
+        monkeypatch.setattr(github_ops.httpx, "get", lambda *a, **kw: _resp(
             200, {"workflow_runs": [{"id": 999, "created_at": later}]}))
         assert github_ops.find_run_after("fleet-sweep.yml", after, timeout=5, poll_interval=0.01) == 999
 
     def test_ignores_runs_created_before(self, monkeypatch):
         after = datetime.now(timezone.utc)
         earlier = (after - timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
-        monkeypatch.setattr(github_ops.requests, "get", lambda *a, **kw: _resp(
+        monkeypatch.setattr(github_ops.httpx, "get", lambda *a, **kw: _resp(
             200, {"workflow_runs": [{"id": 111, "created_at": earlier}]}))
         with pytest.raises(github_ops.GitHubOpsError, match="no fleet-sweep.yml run appeared"):
             github_ops.find_run_after("fleet-sweep.yml", after, timeout=0.05, poll_interval=0.01)
@@ -81,21 +81,21 @@ class TestFindRunAfter:
 
 class TestPollRun:
     def test_returns_immediately_when_already_completed(self, monkeypatch):
-        monkeypatch.setattr(github_ops.requests, "get", lambda *a, **kw: _resp(
+        monkeypatch.setattr(github_ops.httpx, "get", lambda *a, **kw: _resp(
             200, {"status": "completed", "conclusion": "success", "html_url": "https://x/1"}))
         result = github_ops.poll_run(1, timeout=5, interval=0.01)
         assert result.status == "completed"
         assert result.conclusion == "success"
 
     def test_times_out_while_still_in_progress(self, monkeypatch):
-        monkeypatch.setattr(github_ops.requests, "get", lambda *a, **kw: _resp(
+        monkeypatch.setattr(github_ops.httpx, "get", lambda *a, **kw: _resp(
             200, {"status": "in_progress", "conclusion": None, "html_url": "https://x/1"}))
         result = github_ops.poll_run(1, timeout=0.03, interval=0.01)
         assert result.status == "timed_out"
         assert result.conclusion is None
 
     def test_non_200_raises(self, monkeypatch):
-        monkeypatch.setattr(github_ops.requests, "get", lambda *a, **kw: _resp(500, text="oops"))
+        monkeypatch.setattr(github_ops.httpx, "get", lambda *a, **kw: _resp(500, text="oops"))
         with pytest.raises(github_ops.GitHubOpsError, match="poll failed"):
             github_ops.poll_run(1, timeout=1, interval=0.01)
 
@@ -117,13 +117,13 @@ class TestDownloadArtifact:
                     {"name": "sitewatch-report", "archive_download_url": "https://dl/1"}]})
             return _resp(200, content=zip_bytes)
 
-        monkeypatch.setattr(github_ops.requests, "get", fake_get)
+        monkeypatch.setattr(github_ops.httpx, "get", fake_get)
         dest = tmp_path / "out"
         github_ops.download_artifact(1, dest)
         assert (dest / "20260101T000000Z" / "summary.md").read_text() == "# hi"
 
     def test_missing_artifact_raises(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(github_ops.requests, "get",
+        monkeypatch.setattr(github_ops.httpx, "get",
                              lambda *a, **kw: _resp(200, {"artifacts": []}))
         with pytest.raises(github_ops.GitHubOpsError, match="no artifact named"):
             github_ops.download_artifact(1, tmp_path / "out")
@@ -134,6 +134,6 @@ class TestDownloadArtifact:
                 return _resp(200, {"artifacts": [
                     {"name": "sitewatch-report", "archive_download_url": "https://dl/1"}]})
             return _resp(200, content=b"not a zip")
-        monkeypatch.setattr(github_ops.requests, "get", fake_get)
+        monkeypatch.setattr(github_ops.httpx, "get", fake_get)
         with pytest.raises(github_ops.GitHubOpsError, match="not a valid zip"):
             github_ops.download_artifact(1, tmp_path / "out")

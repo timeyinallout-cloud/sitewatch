@@ -5,10 +5,27 @@ from collections import deque
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlparse
 
-import requests
+import httpx
 from bs4 import BeautifulSoup
 
 from sitewatch.config import Site
+
+# What counts as "could not fetch". httpx raises InvalidURL, and ValueError
+# subclasses such as IDNAError for an unencodable hostname, outside
+# httpx.HTTPError; requests reported those as RequestException. Without them one
+# malformed link on a page would crash the whole crawl. Error labels are the
+# httpx class names (e.g. "error: ConnectError" where requests said
+# "error: ConnectionError").
+_FETCH_ERRORS = (httpx.HTTPError, httpx.InvalidURL, ValueError)
+MALFORMED = "error: malformed URL"
+
+
+def _resolve(base: str, ref: str) -> str | None:
+    """Absolute http(s) URL for a link on `base`, None for other schemes.
+    Raises ValueError for a link that cannot be parsed (e.g. "http://[::1"),
+    which used to crash the whole crawl."""
+    target = urljoin(base, ref)
+    return target if urlparse(target).scheme in ("http", "https") else None
 
 USER_AGENT = "sitewatch/0.1 (+https://github.com/timeyinallout-cloud/sitewatch)"
 REQUEST_TIMEOUT = 15
@@ -88,95 +105,111 @@ def crawl(site: Site, max_pages: int = 60, max_depth: int = 4,
     CDN reference or a dead outbound link gets caught without needing a
     browser."""
     result = CrawlResult(site=site)
-    session = requests.Session()
-    session.headers["User-Agent"] = USER_AGENT
+    # One client per crawl (connection reuse, like the old requests.Session).
+    # Redirects are followed everywhere, as requests did.
+    with httpx.Client(headers={"User-Agent": USER_AGENT}, follow_redirects=True) as session:
 
-    seen: set[str] = set()
-    checked_assets = _checked_asset_cache if _checked_asset_cache is not None else set()
-    queue: deque[tuple[str, int]] = deque([(site.base_url + "/", 0)])
-    seen.add(site.base_url + "/")
+        seen: set[str] = set()
+        checked_assets = _checked_asset_cache if _checked_asset_cache is not None else set()
+        queue: deque[tuple[str, int]] = deque([(site.base_url + "/", 0)])
+        seen.add(site.base_url + "/")
 
-    while queue and len(result.pages) < max_pages:
-        url, depth = queue.popleft()
-        start = time.monotonic()
-        try:
-            resp = session.get(url, timeout=REQUEST_TIMEOUT, allow_redirects=True)
-            elapsed = time.monotonic() - start
-            status = resp.status_code
-        except requests.RequestException as exc:
-            elapsed = time.monotonic() - start
-            status = f"error: {exc.__class__.__name__}"
-            result.pages.append(PageResult(url=url, status=status,
-                                            elapsed_seconds=elapsed, is_html=False))
-            # A page that could not be fetched at all is the most broken a page
-            # can be, but until 2026-12-08 this branch recorded no issue --
-            # only pages that *answered* with >=400 did. So a site that was
-            # unreachable produced zero findings and scored green: a crawl that
-            # never starts has no links to find broken. privacyscan.co.uk
-            # reported "broken: 0" for seven consecutive weekly runs while its
-            # TLS handshake was failing outright.
-            #
-            # _check_asset and _check_external already got this right -- they
-            # treat a string status as an issue. Only the page fetch did not.
-            result.issues.append(LinkIssue(page_url=url, target_url=url,
-                                            status=status, kind="link"))
-            continue
-
-        content_type = resp.headers.get("content-type", "")
-        is_html = "text/html" in content_type
-        title = ""
-        if is_html:
-            soup = BeautifulSoup(resp.text, "html.parser")
-            if soup.title and soup.title.string:
-                title = soup.title.string.strip()
-        result.pages.append(PageResult(url=url, status=status, elapsed_seconds=elapsed,
-                                        is_html=is_html, title=title))
-
-        if status >= 400:
-            result.issues.append(LinkIssue(page_url=url, target_url=url, status=status, kind="link"))
-
-        if not is_html or depth >= max_depth:
-            continue
-
-        for a in soup.find_all("a", href=True):
-            href = a["href"].strip()
-            if not href or href.startswith(("mailto:", "tel:", "javascript:", "#")):
+        while queue and len(result.pages) < max_pages:
+            url, depth = queue.popleft()
+            start = time.monotonic()
+            try:
+                resp = session.get(url, timeout=REQUEST_TIMEOUT)
+                elapsed = time.monotonic() - start
+                status = resp.status_code
+            except _FETCH_ERRORS as exc:
+                elapsed = time.monotonic() - start
+                status = f"error: {exc.__class__.__name__}"
+                result.pages.append(PageResult(url=url, status=status,
+                                                elapsed_seconds=elapsed, is_html=False))
+                # A page that could not be fetched at all is the most broken a page
+                # can be, but until 2026-12-08 this branch recorded no issue --
+                # only pages that *answered* with >=400 did. So a site that was
+                # unreachable produced zero findings and scored green: a crawl that
+                # never starts has no links to find broken. privacyscan.co.uk
+                # reported "broken: 0" for seven consecutive weekly runs while its
+                # TLS handshake was failing outright.
+                #
+                # _check_asset and _check_external already got this right -- they
+                # treat a string status as an issue. Only the page fetch did not.
+                result.issues.append(LinkIssue(page_url=url, target_url=url,
+                                                status=status, kind="link"))
                 continue
-            target = urljoin(url, href)
-            if urlparse(target).scheme not in ("http", "https"):
+
+            content_type = resp.headers.get("content-type", "")
+            is_html = "text/html" in content_type
+            title = ""
+            if is_html:
+                soup = BeautifulSoup(resp.content, "html.parser")
+                if soup.title and soup.title.string:
+                    title = soup.title.string.strip()
+            result.pages.append(PageResult(url=url, status=status, elapsed_seconds=elapsed,
+                                            is_html=is_html, title=title))
+
+            if status >= 400:
+                result.issues.append(LinkIssue(page_url=url, target_url=url, status=status, kind="link"))
+
+            if not is_html or depth >= max_depth:
                 continue
-            if _same_host(target, site.base_url):
-                clean = target.split("#")[0]
-                if clean in seen:
+
+            for a in soup.find_all("a", href=True):
+                href = a["href"].strip()
+                if not href or href.startswith(("mailto:", "tel:", "javascript:", "#")):
                     continue
-                if _is_crawlable_html_link(clean):
-                    seen.add(clean)
-                    queue.append((clean, depth + 1))
+                try:
+                    target = _resolve(url, href)
+                except ValueError:
+                    result.issues.append(LinkIssue(page_url=url, target_url=href,
+                                                   status=MALFORMED, kind="link"))
+                    continue
+                if target is None:
+                    continue
+                if _same_host(target, site.base_url):
+                    clean = target.split("#")[0]
+                    if clean in seen:
+                        continue
+                    if _is_crawlable_html_link(clean):
+                        seen.add(clean)
+                        queue.append((clean, depth + 1))
+                    else:
+                        # Same-host but not a page we'll crawl/screenshot (a PDF,
+                        # a direct asset link, etc.) -- still confirm it resolves.
+                        seen.add(clean)
+                        _check_external(session, url, clean, checked_assets, result)
                 else:
-                    # Same-host but not a page we'll crawl/screenshot (a PDF,
-                    # a direct asset link, etc.) -- still confirm it resolves.
-                    seen.add(clean)
-                    _check_external(session, url, clean, checked_assets, result)
-            else:
-                _check_external(session, url, target, checked_assets, result)
+                    _check_external(session, url, target, checked_assets, result)
 
-        for tag in soup.find_all(["img", "script"]):
-            src = tag.get("src")
-            if not src:
-                continue
-            target = urljoin(url, src)
-            if urlparse(target).scheme not in ("http", "https"):
-                continue
-            _check_asset(session, url, target, checked_assets, result)
+            for tag in soup.find_all(["img", "script"]):
+                src = tag.get("src")
+                if not src:
+                    continue
+                try:
+                    target = _resolve(url, src)
+                except ValueError:
+                    result.issues.append(LinkIssue(page_url=url, target_url=src,
+                                                   status=MALFORMED, kind="asset"))
+                    continue
+                if target is None:
+                    continue
+                _check_asset(session, url, target, checked_assets, result)
 
-        for tag in soup.find_all("link", href=True):
-            rel = " ".join(tag.get("rel", [])).lower()
-            if rel not in _FETCHABLE_LINK_RELS:
-                continue
-            target = urljoin(url, tag["href"])
-            if urlparse(target).scheme not in ("http", "https"):
-                continue
-            _check_asset(session, url, target, checked_assets, result)
+            for tag in soup.find_all("link", href=True):
+                rel = " ".join(tag.get("rel", [])).lower()
+                if rel not in _FETCHABLE_LINK_RELS:
+                    continue
+                try:
+                    target = _resolve(url, tag["href"])
+                except ValueError:
+                    result.issues.append(LinkIssue(page_url=url, target_url=tag["href"],
+                                                   status=MALFORMED, kind="asset"))
+                    continue
+                if target is None:
+                    continue
+                _check_asset(session, url, target, checked_assets, result)
 
     return result
 
@@ -195,18 +228,18 @@ def _check_status(session, target: str, *, external: bool) -> int | str:
     timeout = EXTERNAL_TIMEOUT if external else REQUEST_TIMEOUT
     headers = {"User-Agent": _BROWSER_UA} if external else None
     try:
-        resp = session.head(target, timeout=timeout, allow_redirects=True, headers=headers)
+        resp = session.head(target, timeout=timeout, headers=headers)
         if resp.status_code < 400 and resp.status_code != 405:
             return resp.status_code
-    except requests.RequestException:
+    except _FETCH_ERRORS:
         pass
     # HEAD failed, was rejected (405), or came back 4xx/5xx -- confirm with a
     # real GET before trusting that verdict.
     try:
-        resp = session.get(target, timeout=timeout, allow_redirects=True, stream=True, headers=headers)
-        resp.close()
-        return resp.status_code
-    except requests.RequestException as exc:
+        # Streamed: only the status is needed, never the body.
+        with session.stream("GET", target, timeout=timeout, headers=headers) as resp:
+            return resp.status_code
+    except _FETCH_ERRORS as exc:
         return f"error: {exc.__class__.__name__}"
 
 

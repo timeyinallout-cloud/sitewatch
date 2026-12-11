@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-import requests
+import httpx
 
 API = "https://api.github.com"
 SWEEP_WORKFLOW = "fleet-sweep.yml"
@@ -57,9 +57,9 @@ def dispatch(workflow: str, inputs: dict | None = None, *, ref: str = "main") ->
     url = f"{API}/repos/{_repo()}/actions/workflows/{workflow}/dispatches"
     dispatched_at = datetime.now(timezone.utc)
     try:
-        resp = requests.post(url, headers=_headers(), json={"ref": ref, "inputs": inputs or {}},
-                              timeout=15)
-    except requests.RequestException as exc:
+        resp = httpx.post(url, headers=_headers(), json={"ref": ref, "inputs": inputs or {}},
+                          timeout=15)
+    except httpx.HTTPError as exc:
         raise GitHubOpsError(f"dispatch request failed: {exc}") from exc
     if resp.status_code != 204:
         raise GitHubOpsError(f"dispatch failed: HTTP {resp.status_code}: {resp.text[:300]}")
@@ -74,9 +74,9 @@ def find_run_after(workflow: str, after: datetime, *, timeout: float = 30.0,
     deadline = time.monotonic() + timeout
     while True:
         try:
-            resp = requests.get(url, headers=_headers(),
-                                 params={"event": "workflow_dispatch", "per_page": 5}, timeout=15)
-        except requests.RequestException as exc:
+            resp = httpx.get(url, headers=_headers(), follow_redirects=True,
+                             params={"event": "workflow_dispatch", "per_page": 5}, timeout=15)
+        except httpx.HTTPError as exc:
             raise GitHubOpsError(f"run lookup failed: {exc}") from exc
         if resp.status_code == 200:
             for run in resp.json().get("workflow_runs", []):
@@ -103,8 +103,8 @@ def poll_run(run_id: int, *, timeout: float = 600.0, interval: float = 10.0) -> 
     last: dict = {}
     while True:
         try:
-            resp = requests.get(url, headers=_headers(), timeout=15)
-        except requests.RequestException as exc:
+            resp = httpx.get(url, headers=_headers(), timeout=15, follow_redirects=True)
+        except httpx.HTTPError as exc:
             raise GitHubOpsError(f"poll failed: {exc}") from exc
         if resp.status_code != 200:
             raise GitHubOpsError(f"poll failed: HTTP {resp.status_code}: {resp.text[:300]}")
@@ -123,8 +123,8 @@ def download_artifact(run_id: int, dest_dir: Path, *, name: str = ARTIFACT_NAME)
     """Download and extract a run's named artifact into dest_dir."""
     list_url = f"{API}/repos/{_repo()}/actions/runs/{run_id}/artifacts"
     try:
-        resp = requests.get(list_url, headers=_headers(), timeout=15)
-    except requests.RequestException as exc:
+        resp = httpx.get(list_url, headers=_headers(), timeout=15, follow_redirects=True)
+    except httpx.HTTPError as exc:
         raise GitHubOpsError(f"listing artifacts failed: {exc}") from exc
     if resp.status_code != 200:
         raise GitHubOpsError(f"listing artifacts failed: HTTP {resp.status_code}")
@@ -134,8 +134,12 @@ def download_artifact(run_id: int, dest_dir: Path, *, name: str = ARTIFACT_NAME)
         raise GitHubOpsError(f"run {run_id} has no artifact named {name!r}")
 
     try:
-        zip_resp = requests.get(match["archive_download_url"], headers=_headers(), timeout=60)
-    except requests.RequestException as exc:
+        # GitHub redirects this to its blob store. Redirects are followed (as
+        # requests did), and httpx drops the Authorization header on the
+        # cross-host hop, so the token never reaches the storage host.
+        zip_resp = httpx.get(match["archive_download_url"], headers=_headers(), timeout=60,
+                             follow_redirects=True)
+    except httpx.HTTPError as exc:
         raise GitHubOpsError(f"artifact download failed: {exc}") from exc
     if zip_resp.status_code != 200:
         raise GitHubOpsError(f"artifact download failed: HTTP {zip_resp.status_code}")
