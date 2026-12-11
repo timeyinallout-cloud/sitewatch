@@ -76,6 +76,18 @@ _TEMPLATE = r"""<!doctype html>
   </table>
   {% endif %}
 
+  {% if r.crawl.unchecked %}
+  <p class="section-label">Couldn't check ({{ r.crawl.unchecked|length }}): the site refused an automated check, so these are neither confirmed broken nor confirmed working</p>
+  <table>
+    <thead><tr><th>Kind</th><th>Found on</th><th>Target</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for i in r.crawl.unchecked %}
+      <tr><td>{{ i.kind }}</td><td><code>{{ i.page_url }}</code></td><td><code>{{ i.target_url }}</code></td><td>{{ i.status }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
   {% if r.crawl.slow_pages %}
   <p class="section-label">Slow pages (&gt; 2s)</p>
   <table>

@@ -1,5 +1,6 @@
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import ClassVar
 
 import pytest
 
@@ -177,3 +178,56 @@ def test_title_uses_the_pages_own_charset(odd_server):
     result = crawl(Site(name="Odd", base_url=odd_server), max_pages=10, max_depth=3)
     home = next(p for p in result.pages if p.url.endswith(":" + odd_server.rsplit(":", 1)[1] + "/"))
     assert home.title == "€ prices"
+
+
+# --- honest identity, and refusals are "couldn't check", not broken ---
+
+SEEN_AGENTS: list[str] = []
+
+
+class _ExternalHandler(BaseHTTPRequestHandler):
+    CODES: ClassVar[dict[str, int]] = {"/refuses": 403, "/rate-limited": 429, "/gone": 404, "/fine": 200}
+
+    def _answer(self):
+        SEEN_AGENTS.append(self.headers.get("User-Agent", ""))
+        self.send_response(self.CODES.get(self.path, 404))
+        self.end_headers()
+
+    do_GET = do_HEAD = _answer
+
+    def log_message(self, *a):
+        pass
+
+
+def _serve(handler):
+    httpd = HTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, f"http://127.0.0.1:{httpd.server_port}"
+
+
+def test_refusals_are_unchecked_real_breaks_are_broken_and_ua_is_honest():
+    from sitewatch.crawler import USER_AGENT
+    ext, ext_url = _serve(_ExternalHandler)
+    links = "".join(f'<a href="{ext_url}{p}">x</a>' for p in _ExternalHandler.CODES)
+    page = f"<html><head><title>Links</title></head><body>{links}</body></html>".encode()
+
+    class _Site(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(page)
+
+        def log_message(self, *a):
+            pass
+
+    site, site_url = _serve(_Site)
+    SEEN_AGENTS.clear()
+    try:
+        result = crawl(Site(name="Links", base_url=site_url), max_pages=5, max_depth=1)
+    finally:
+        ext.shutdown(); site.shutdown()
+    assert sorted((i.target_url.rsplit("/", 1)[1], i.status) for i in result.unchecked) == \
+        [("rate-limited", 429), ("refuses", 403)]
+    assert [(i.target_url.rsplit("/", 1)[1], i.status) for i in result.issues] == [("gone", 404)]
+    assert SEEN_AGENTS and set(SEEN_AGENTS) == {USER_AGENT}

@@ -27,6 +27,7 @@ def _resolve(base: str, ref: str) -> str | None:
     target = urljoin(base, ref)
     return target if urlparse(target).scheme in ("http", "https") else None
 
+
 USER_AGENT = "sitewatch/0.1 (+https://github.com/timeyinallout-cloud/sitewatch)"
 REQUEST_TIMEOUT = 15
 SLOW_PAGE_SECONDS = 2.0
@@ -62,6 +63,9 @@ class CrawlResult:
     site: Site
     pages: list[PageResult] = field(default_factory=list)
     issues: list[LinkIssue] = field(default_factory=list)
+    # External links whose site refused an automated check (REFUSED). Neither
+    # broken nor fine: we could not find out, and the report says so.
+    unchecked: list[LinkIssue] = field(default_factory=list)
 
     @property
     def slow_pages(self) -> list[PageResult]:
@@ -214,19 +218,21 @@ def crawl(site: Site, max_pages: int = 60, max_depth: int = 4,
     return result
 
 
-# Sites we don't control often WAF-block or rate-limit an identifiable bot
-# UA (Cloudflare etc.) even though the link works fine for a real visitor --
-# that's noise, not a real break. External checks masquerade as a browser
-# and get a longer timeout + a GET retry on ANY failure (not just 4xx)
-# before being flagged, to keep the report free of that false-positive class.
+# Every request identifies itself honestly as sitewatch (USER_AGENT). Until
+# 11 Dec 2026 external checks pretended to be Chrome, to dodge sites that
+# block bots; that is impersonation, and it also backfired: a site that drops
+# a "Chrome" which doesn't behave like Chrome made a working link look broken.
+# Sites we don't control may refuse an identified checker outright. Those
+# answers (REFUSED) are recorded as "couldn't check", never as broken, because
+# they say nothing about whether the link works for a visitor. External
+# checks still get a longer timeout and a GET retry on any failure.
 EXTERNAL_TIMEOUT = 20
-_BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-               "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+REFUSED = frozenset({401, 403, 429})
 
 
 def _check_status(session, target: str, *, external: bool) -> int | str:
     timeout = EXTERNAL_TIMEOUT if external else REQUEST_TIMEOUT
-    headers = {"User-Agent": _BROWSER_UA} if external else None
+    headers = None
     try:
         resp = session.head(target, timeout=timeout, headers=headers)
         if resp.status_code < 400 and resp.status_code != 405:
@@ -247,9 +253,10 @@ def _check_asset(session, page_url: str, target: str, cache: set[str], result: C
     if target in cache:
         return
     cache.add(target)
-    status = _check_status(session, target, external=not _same_host(target, page_url))
-    if isinstance(status, str) or status >= 400:
-        result.issues.append(LinkIssue(page_url=page_url, target_url=target, status=status, kind="asset"))
+    external = not _same_host(target, page_url)
+    status = _check_status(session, target, external=external)
+    _record(result, LinkIssue(page_url=page_url, target_url=target, status=status, kind="asset"),
+            external=external)
 
 
 def _check_external(session, page_url: str, target: str, cache: set[str], result: CrawlResult) -> None:
@@ -257,5 +264,14 @@ def _check_external(session, page_url: str, target: str, cache: set[str], result
         return
     cache.add(target)
     status = _check_status(session, target, external=True)
-    if isinstance(status, str) or status >= 400:
-        result.issues.append(LinkIssue(page_url=page_url, target_url=target, status=status, kind="link"))
+    _record(result, LinkIssue(page_url=page_url, target_url=target, status=status, kind="link"),
+            external=True)
+
+
+def _record(result: CrawlResult, issue: LinkIssue, *, external: bool) -> None:
+    if isinstance(issue.status, int) and issue.status < 400:
+        return
+    if external and issue.status in REFUSED:
+        result.unchecked.append(issue)  # refused an automated check: unknown
+    else:
+        result.issues.append(issue)

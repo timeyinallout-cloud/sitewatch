@@ -60,6 +60,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             f"- {status} **{r.site.name}** &mdash; {len(r.crawl.pages)} pages, "
             f"{len(r.crawl.broken_links) + len(r.crawl.broken_assets)} broken, "
             f"{len(r.visual_regressions)} visual change(s)"
+            + (f", {len(r.crawl.unchecked)} couldn't check" if r.crawl.unchecked else "")
         )
     summary_lines += ["", f"Full report in the `report.html` build artifact."]
     (run_dir / "summary.md").write_text("\n".join(summary_lines) + "\n")
