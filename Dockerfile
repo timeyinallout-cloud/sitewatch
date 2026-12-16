@@ -1,4 +1,4 @@
-FROM python:3.15-slim
+FROM public.ecr.aws/docker/library/python:3.15-slim
 
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
