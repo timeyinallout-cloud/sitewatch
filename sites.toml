@@ -42,7 +42,13 @@ link_ignore_hosts = ["www.gamblingtherapy.org"]
 
 [[site]]
 name = "ExposureGuard"
-base_url = "https://exposureguard.fly.dev"
+# Moved to its own domain 2026-12-16 (exposureguard.co.uk, registered that day).
+base_url = "https://exposureguard.co.uk"
 # Added 2026-12-10: Foreman had monitored it hourly since launch, but it was
 # missing here, so it had never been crawled. `sitewatch check-list` now
 # compares this file with Foreman's list.
+
+[[site]]
+name = "Tronk Solutions"
+# tronk.co.uk home page, live 2026-12-16 (Fly app tronk-site).
+base_url = "https://tronk.co.uk"
