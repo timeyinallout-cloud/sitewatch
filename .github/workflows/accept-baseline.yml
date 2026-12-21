@@ -9,6 +9,12 @@ on:
         description: "Limit to one site slug (blank = every site in that run)"
         required: false
 
+# Each run commits to main; two at once race and the second push is rejected
+# (seen 21 Dec 2026). Queue them instead, and never cancel an accepted baseline.
+concurrency:
+  group: accept-baseline
+  cancel-in-progress: false
+
 jobs:
   accept:
     runs-on: ubuntu-latest
