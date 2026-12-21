@@ -81,3 +81,7 @@
 {"run_id": "20261215T035109Z", "timestamp": "2026-12-15T03:51:44.503281+00:00", "site": "exposureguard", "pages": 4, "broken": 0, "slow": 0, "visual_regressions": 0, "render_failures": 0}
 {"run_id": "20261216T190710Z", "timestamp": "2026-12-16T19:07:15.657642+00:00", "site": "exposureguard", "pages": 4, "broken": 0, "slow": 0, "visual_regressions": 0, "render_failures": 0}
 {"run_id": "20261216T190827Z", "timestamp": "2026-12-16T19:08:32.108605+00:00", "site": "tronk-solutions", "pages": 2, "broken": 0, "slow": 0, "visual_regressions": 0, "render_failures": 0}
+{"run_id": "20261221T165815Z", "timestamp": "2026-12-21T16:59:09.187880+00:00", "site": "matchscout", "pages": 21, "broken": 0, "slow": 1, "visual_regressions": 0, "render_failures": 0}
+{"run_id": "20261221T165815Z", "timestamp": "2026-12-21T16:59:09.187880+00:00", "site": "strategyaudit", "pages": 10, "broken": 0, "slow": 1, "visual_regressions": 1, "render_failures": 0}
+{"run_id": "20261221T165815Z", "timestamp": "2026-12-21T16:59:09.187880+00:00", "site": "exposureguard", "pages": 4, "broken": 0, "slow": 0, "visual_regressions": 0, "render_failures": 0}
+{"run_id": "20261221T165815Z", "timestamp": "2026-12-21T16:59:09.187880+00:00", "site": "tronk-solutions", "pages": 2, "broken": 0, "slow": 1, "visual_regressions": 0, "render_failures": 0}
